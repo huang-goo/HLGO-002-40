@@ -85,6 +85,7 @@ public abstract class AbstractRssReader<C extends Channel, I extends Item> {
     private final HashMap<String, BiConsumer<I, String>> itemTags = new HashMap<>();
     private final HashMap<String, Map<String, BiConsumer<I, String>>> itemAttributes = new HashMap<>();
     private final Set<String> collectChildNodesForTag = Set.of("content", "summary");
+    private final List<BiConsumer<HttpRequest, HttpResponse<?>>> responseInterceptors = new ArrayList<>();
     private boolean isInitialized;
 
     /**
@@ -356,6 +357,21 @@ public abstract class AbstractRssReader<C extends Channel, I extends Item> {
     }
 
     /**
+     * Adds a response interceptor that is called after receiving an HTTP response.
+     * Interceptors are invoked in the order they are added, before the response is processed.
+     * This is useful for cross-cutting concerns such as logging, status code monitoring, or metrics collection.
+     *
+     * @param interceptor the interceptor to add, receiving the HttpRequest and HttpResponse.
+     * @return updated RSSReader.
+     */
+    public AbstractRssReader<C, I> addResponseInterceptor(BiConsumer<HttpRequest, HttpResponse<?>> interceptor) {
+        Objects.requireNonNull(interceptor, "Response interceptor must not be null");
+
+        this.responseInterceptors.add(interceptor);
+        return this;
+    }
+
+    /**
      * Sets the connection timeout for the http client.
      * The connection timeout is the time it takes to establish a connection to the server.
      * If set to zero the default value for {@link java.net.http.HttpClient.Builder#connectTimeout(Duration)} will be used.
@@ -596,11 +612,11 @@ public abstract class AbstractRssReader<C extends Channel, I extends Item> {
     }
 
     /**
-     * Sends request
+     * Builds an HTTP request for the given URL.
      * @param url url
-     * @return response
+     * @return HTTP request
      */
-    protected CompletableFuture<HttpResponse<InputStream>> sendAsyncRequest(String url) {
+    protected HttpRequest buildHttpRequest(String url) {
         var builder = HttpRequest.newBuilder(URI.create(url))
                 .header("Accept-Encoding", "gzip");
         if (requestTimeout.toMillis() > 0) {
@@ -612,7 +628,21 @@ public abstract class AbstractRssReader<C extends Channel, I extends Item> {
         }
 
         headers.forEach(builder::header);
-        return httpClient.sendAsync(builder.GET().build(), HttpResponse.BodyHandlers.ofInputStream());
+        return builder.GET().build();
+    }
+
+    /**
+     * Sends request
+     * @param url url
+     * @return response
+     */
+    protected CompletableFuture<HttpResponse<InputStream>> sendAsyncRequest(String url) {
+        var request = buildHttpRequest(url);
+        return httpClient.sendAsync(request, HttpResponse.BodyHandlers.ofInputStream())
+                .thenApply(response -> {
+                    responseInterceptors.forEach(interceptor -> interceptor.accept(request, response));
+                    return response;
+                });
     }
 
     private Function<HttpResponse<InputStream>, Stream<I>> processResponse() {
